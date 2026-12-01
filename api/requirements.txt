@@ -1,0 +1,10 @@
+fastapi==0.121.3
+uvicorn[standard]==0.38.0
+psycopg[binary,pool]==3.2.12
+redis==7.0.1
+alembic==1.17.2
+PyJWT[crypto]==2.10.1
+email-validator==2.3.0
+httpx[http2]==0.28.1
+google-auth==2.43.0
+requests==2.32.5

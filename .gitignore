@@ -1,0 +1,15 @@
+.env
+.env.local
+*.pem
+*.p8
+google-services.json
+*service-account*.json
+node_modules/
+.expo/
+mobile/android/
+mobile/ios/
+__pycache__/
+.pytest_cache/
+
+credentials/*
+!credentials/.gitkeep
