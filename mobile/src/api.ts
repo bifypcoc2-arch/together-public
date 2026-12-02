@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { getRandomBytesAsync } from 'expo-crypto';
 
 export const API = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/$/, '');
 export const MAP_STYLE = process.env.EXPO_PUBLIC_MAP_STYLE ?? '';
@@ -11,7 +12,7 @@ export interface Settings {
   retention: number; paused: boolean; open_alerts: boolean;
   share: Record<Category, boolean>; alerts: Record<Alert, boolean>;
 }
-export interface Me { id: string; name: string; email: string; paired: boolean; role: 'owner' | 'partner'; settings: Settings }
+export interface Me { id: string; name: string; email: string; username?: string | null; paired: boolean; role: 'owner' | 'partner'; settings: Settings }
 export interface Observation { id: string; occurred: string; received: string }
 export interface Activity extends Observation { app_name: string | null; event: 'app_opened' | 'app_closed' | 'activity_updated' | 'sharing_paused' | 'sharing_resumed' | 'zone_enter' | 'zone_exit'; label?: string | null }
 export interface Point extends Observation { latitude: number; longitude: number; accuracy: number | null; speed: number | null }
@@ -39,6 +40,28 @@ let access: string | null = null;
 let refreshing: Promise<string> | null = null;
 let generation = 0;
 const refreshKey = 'together.refresh';
+const bindingKey = 'together.device-binding';
+let binding: Promise<string> | null = null;
+
+export function deviceSecret(): Promise<string> {
+  if (!binding) {
+    binding = (async () => {
+      const saved = await SecureStore.getItemAsync(bindingKey);
+      if (saved !== null) {
+        if (!/^[a-f0-9]{64}$/.test(saved)) throw new Error('Invalid device binding');
+        return saved;
+      }
+      const bytes = await getRandomBytesAsync(32);
+      const secret = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+      await SecureStore.setItemAsync(bindingKey, secret, options);
+      return secret;
+    })().catch(error => {
+      binding = null;
+      throw error;
+    });
+  }
+  return binding;
+}
 
 async function raw<T>(path: string, method: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
   if (!configured) throw new ApiError(0, 'config');
@@ -66,6 +89,12 @@ export async function keep(pair: Tokens) {
   access = pair.access_token;
 }
 
+export async function login(username: string, password: string): Promise<void> {
+  const device_secret = await deviceSecret();
+  const pair = await raw<Tokens>('/auth/login', 'POST', {username: username.trim(), password, device_secret});
+  await keep(pair);
+}
+
 export async function forget() {
   generation++;
   access = null;
@@ -84,7 +113,9 @@ export async function accessToken(): Promise<string> {
       const token = await SecureStore.getItemAsync(refreshKey);
       if (!token) throw new ApiError(401, 'session_expired');
       try {
-        const pair = await raw<Tokens>('/auth/refresh', 'POST', {refresh_token: token});
+        const pair = await raw<Tokens>('/auth/refresh', 'POST', {
+          refresh_token: token, device_secret: await deviceSecret(),
+        });
         if (version !== generation) throw new ApiError(401, 'session_expired');
         await keep(pair);
         if (version !== generation) {
@@ -93,7 +124,7 @@ export async function accessToken(): Promise<string> {
         }
         return pair.access_token;
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401 && version === generation) await forget();
+        if (error instanceof ApiError && (error.status === 401 || error.reason === 'device_bound') && version === generation) await forget();
         throw error;
       }
     })().finally(() => { refreshing = null; });

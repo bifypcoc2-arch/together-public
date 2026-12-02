@@ -57,6 +57,7 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - run: npx expo prebuild --no-install --platform all
         env: {EXPO_NO_GIT_STATUS: '1', CI: '1'}
       - run: npx expo export --platform ios --platform android

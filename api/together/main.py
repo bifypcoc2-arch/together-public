@@ -20,12 +20,13 @@ from starlette.requests import HTTPConnection
 
 from . import schemas as s
 from .access import (ALLOWED, Access, claims, defaults, fail, finish_login, issue_login,
-                     limited, pair, require_owner, send_code, session_user, subject, tokens, unpair, visible)
+                     limited, pair, password_login, require_owner, send_code, session_user, subject, tokens, unpair, visible)
 from .activity import sessions, totals
 from .config import OWNER_EMAIL, PARTNER_EMAIL, PUBLIC_URL, digest, lock, now, pool, redis, seal
 from .data import notify, observations, update_zones, zones_for
 
 logger = logging.getLogger(__name__)
+PASSWORD_AUTH = os.getenv('AUTH_MODE', 'password') == 'password'
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -74,6 +75,8 @@ def health():
 
 @app.post("/auth/code", status_code=202)
 async def code(body: s.Email):
+    if PASSWORD_AUTH:
+        fail(404, 'password_login_required')
     email = str(body.email).lower()
     await limited(f"mail:{digest('email', email)}", 3, 600)
     otp = await run_in_threadpool(issue_login, email)
@@ -87,12 +90,23 @@ async def code(body: s.Email):
 
 @app.post("/auth/verify", response_model=s.TokenPair)
 async def verify(body: s.Login):
+    if PASSWORD_AUTH:
+        fail(404, 'password_login_required')
     email = str(body.email).lower()
     await limited(f"try:{digest('email', email)}", 12, 600)
     result = await run_in_threadpool(finish_login, email, body.code)
     if not result:
         fail(401, "invalid_code")
     return result
+
+@app.post('/auth/login', response_model=s.TokenPair)
+async def login(body: s.PasswordLogin, request: Request):
+    if not PASSWORD_AUTH:
+        fail(404, 'email_login_required')
+    peer = request.client.host if request.client else 'unknown'
+    await limited(f'password-ip:{digest("ip", peer)}', 12, 60)
+    await limited(f'password:{digest("username", body.username.lower())}', 10, 600)
+    return await run_in_threadpool(password_login, body.username, body.password, body.device_secret)
 
 @app.post("/auth/refresh", response_model=s.TokenPair)
 def refresh(body: s.Refresh):
@@ -102,6 +116,12 @@ def refresh(body: s.Refresh):
             WHERE refresh=%s AND expires>now()""", (digest("refresh", body.refresh_token),)).fetchone()
         if not row or row["email"] not in ALLOWED:
             fail(401, "session_expired")
+        if PASSWORD_AUTH:
+            account = conn.execute('SELECT device_binding FROM password_accounts WHERE user_id=%s', (row['user_id'],)).fetchone()
+            if not account or not body.device_secret or not account['device_binding'] or not secrets.compare_digest(
+                account['device_binding'], digest('installation', body.device_secret)
+            ):
+                fail(401, 'session_expired')
         secret = secrets.token_urlsafe(48)
         conn.execute("UPDATE sessions SET refresh=%s WHERE id=%s", (digest("refresh", secret), row["id"]))
         return tokens(row["user_id"], row["id"], secret)
@@ -110,8 +130,9 @@ def refresh(body: s.Refresh):
 def me(access: Access):
     conn, user = access
     link = pair(conn, user["id"])
+    account = conn.execute('SELECT username FROM password_accounts WHERE user_id=%s', (user['id'],)).fetchone()
     settings = {key: v for key, v in user["settings"].items() if key not in {"consented", "resumed_at"}}
-    return {"id": user["id"], "name": user["name"], "email": user["email"], "settings": settings, "paired": bool(link), "role": "owner" if user["email"] == OWNER_EMAIL else "partner"}
+    return {"id": user["id"], "name": user["name"], "email": user["email"], "username": account['username'] if account else None, "settings": settings, "paired": bool(link), "role": "owner" if user["email"] == OWNER_EMAIL else "partner"}
 
 @app.patch("/me")
 def settings(body: s.Settings, access: Access):

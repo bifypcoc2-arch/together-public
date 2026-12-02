@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
-from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
 Category = Literal["activity", "location", "device", "status"]
 Platform = Literal["ios", "android"]
@@ -15,8 +15,14 @@ class Email(Body):
 class Login(Email):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
+class PasswordLogin(Body):
+    username: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_]+$")
+    password: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=128)]
+    device_secret: str = Field(pattern=r"^[a-f0-9]{64}$")
+
 class Refresh(Body):
     refresh_token: str = Field(min_length=30, max_length=128)
+    device_secret: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 class TokenPair(Body):
     access_token: str

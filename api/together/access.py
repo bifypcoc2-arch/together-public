@@ -14,7 +14,8 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.types.json import Jsonb
 
-from .config import ALLOWED, OWNER_EMAIL, SECRET, digest, lock, now, pool, redis
+from .config import ALLOWED, OWNER_EMAIL, PARTNER_EMAIL, SECRET, digest, lock, now, pool, redis
+from .passwords import DUMMY_HASH, verify_password
 
 CATEGORIES = ("activity", "location", "device", "status")
 ALERTS = ("zone_enter", "zone_exit", "battery", "paused", "stale", "status", "app_opened")
@@ -129,6 +130,37 @@ def issue_login(email: str) -> str | None:
             ON CONFLICT(email) DO UPDATE SET digest=EXCLUDED.digest,expires=EXCLUDED.expires,attempts=0""",
             (email, digest("otp", f"{email}:{code}"), now() + timedelta(minutes=10)))
     return code
+
+def password_login(username: str, password: str, device_secret: str) -> dict:
+    username = username.lower()
+    with pool.connection() as conn:
+        account = conn.execute("SELECT password_hash FROM password_accounts WHERE username=%s", (username,)).fetchone()
+    encoded = account['password_hash'] if account else DUMMY_HASH
+    valid = verify_password(password, encoded)
+    if not valid or not account:
+        fail(401, 'invalid_credentials')
+    with pool.connection() as conn:
+        lock(conn)
+        account = conn.execute("SELECT * FROM password_accounts WHERE username=%s FOR UPDATE", (username,)).fetchone()
+        if not account or not secrets.compare_digest(account['password_hash'], encoded):
+            fail(401, 'invalid_credentials')
+        binding = digest('installation', device_secret)
+        if account['device_binding'] and not secrets.compare_digest(account['device_binding'], binding):
+            fail(403, 'device_bound')
+        user_id = account['user_id']
+        if user_id is None:
+            email = OWNER_EMAIL if account['role'] == 'owner' else PARTNER_EMAIL
+            user_id = conn.execute("""INSERT INTO users(id,email,name) VALUES (%s,%s,%s)
+                ON CONFLICT(email) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
+                (uuid4(), email, account['display_name'])).fetchone()['id']
+        conn.execute("""UPDATE password_accounts SET user_id=%s,device_binding=%s,
+            bound_at=COALESCE(bound_at,now()) WHERE username=%s""", (user_id, binding, username))
+        # A re-login replaces the previous session without releasing the binding.
+        conn.execute('DELETE FROM sessions WHERE user_id=%s', (user_id,))
+        sid, refresh = uuid4(), secrets.token_urlsafe(48)
+        conn.execute('INSERT INTO sessions VALUES (%s,%s,%s,%s)',
+                     (sid, user_id, digest('refresh', refresh), now() + timedelta(days=30)))
+        return tokens(user_id, sid, refresh)
 
 def finish_login(email: str, code: str) -> dict | None:
     with pool.connection() as conn:

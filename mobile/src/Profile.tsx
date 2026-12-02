@@ -128,7 +128,10 @@ export default function Profile({me,t,lang,theme,setLanguage,setTheme,run,change
   return <>
     <Card glow>
       <View style={styles.row}><Icon name="person-circle-outline" size={37}/>
-        <View style={{flex:1}}><Label variant="title">{me.name}</Label><Label variant="muted">{me.email}</Label></View>
+        <View style={{flex:1}}>
+          <Label variant="title">{me.name}</Label>
+          <Label variant="muted">{me.username ? `${t('username')} · ${me.username}` : me.email}</Label>
+        </View>
       </View>
       <Label variant="muted">{t(me.paired ? 'paired' : 'unpaired')}</Label>
       <Input placeholder={t('name')} value={name} onChangeText={setName} maxLength={40}/>

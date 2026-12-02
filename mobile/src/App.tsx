@@ -4,7 +4,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Store from 'expo-secure-store';
 import { BlurView } from 'expo-blur';
 
-import { API, ApiError, Dashboard, History, Me, Tokens, accessToken, forget, keep, publicRequest, request, restore } from './api';
+import { API, ApiError, Dashboard, History, Me, accessToken, forget, login, request, restore } from './api';
 import { applyCollection, stopLocal } from './collect';
 import { Language, Message, Translate, duration, languages, systemLanguage, time, translate } from './i18n';
 import Maps from './Maps';
@@ -39,9 +39,8 @@ function dateInput(input:string):Date|null {
 }
 
 function Login({t,run,complete}: {t:Translate;run:Run;complete:()=>Promise<void>}) {
-  const [email,setEmail] = useState('');
-  const [code,setCode] = useState('');
-  const [sent,setSent] = useState(false);
+  const [username,setUsername] = useState('');
+  const [password,setPassword] = useState('');
   return <>
     <Card glow style={{padding:24}}>
       <Icon name="heart" size={38}/>
@@ -50,21 +49,17 @@ function Login({t,run,complete}: {t:Translate;run:Run;complete:()=>Promise<void>
     </Card>
     <Card>
       <Label variant="section">{t('signIn')}</Label>
-      {!sent ? <>
-        <Input autoCapitalize="none" inputMode="email" autoComplete="email" textContentType="emailAddress"
-          placeholder={t('email')} value={email} onChangeText={setEmail}/>
-        <Button label={t('getCode')} disabled={!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())} onPress={() => run(async () => {
-          await publicRequest('/auth/code',{email:email.trim()});setSent(true);
-        })}/>
-      </> : <>
-        <Label variant="muted">{t('mailSent')} · {email}</Label>
-        <Input placeholder={t('code')} value={code} onChangeText={x=>setCode(x.replace(/[^0-9]/g,''))}
-          textContentType="oneTimeCode" keyboardType="number-pad" maxLength={6}/>
-        <Button label={t('signIn')} disabled={code.length !== 6} onPress={() => run(async () => {
-          await keep(await publicRequest<Tokens>('/auth/verify',{email:email.trim(),code}));await complete();
-        })}/>
-        <Button label={t('resend')} quiet onPress={() => {setSent(false);setCode('');}}/>
-      </>}
+      <Input autoCapitalize="none" autoCorrect={false} autoComplete="username" textContentType="username"
+        accessibilityLabel={t('username')} placeholder={t('username')} value={username} onChangeText={setUsername}/>
+      <Input secureTextEntry autoCapitalize="none" autoCorrect={false} autoComplete="current-password"
+        textContentType="password" accessibilityLabel={t('password')} placeholder={t('password')}
+        value={password} onChangeText={setPassword}/>
+      <Label variant="muted">{t('bindingHelp')}</Label>
+      <Button label={t('signIn')} disabled={!username.trim() || !password} onPress={() => run(async () => {
+        await login(username,password);
+        setPassword('');
+        await complete();
+      })}/>
     </Card>
   </>;
 }
@@ -100,7 +95,7 @@ function AppContents({lang,theme,setTheme,setLanguage}:{
   }, []);
 
   const report = (cause:unknown) => {
-    const reasons: Message[] = ['config','network','invalid_code','invalid_invite','rate_limit','location_permission','ios_only','permission','push_unavailable'];
+    const reasons: Message[] = ['config','network','invalid_credentials','device_bound','invalid_code','invalid_invite','rate_limit','location_permission','ios_only','permission','push_unavailable'];
     const reason = cause instanceof ApiError ? cause.reason as Message : 'error';
     setError(reasons.includes(reason) ? reason : 'error');
   };
@@ -140,8 +135,9 @@ function AppContents({lang,theme,setTheme,setLanguage}:{
     } catch (cause) {
       if (current !== revision.current) return;
       setData(null);setHistory(null);setAddress(null);addressKey.current=null;
-      if (cause instanceof ApiError && cause.status === 401) {
+      if (cause instanceof ApiError && (cause.status === 401 || cause.reason === 'device_bound')) {
         await forget();await stopLocal(true).catch(() => undefined);setMe(null);
+        if (cause.reason === 'device_bound') setError('device_bound');
       } else {
         setError(cause instanceof ApiError && cause.reason === 'config' ? 'config' : 'network');
       }
